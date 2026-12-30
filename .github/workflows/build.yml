@@ -1,0 +1,94 @@
+name: felabar
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: laroping/smooth-desktop
+          ref: e3cefb2466ba627ae9bba0f3cc77e50e494a1e74
+          persist-credentials: false
+      - name: felabar changes
+        shell: python
+        run: |
+          def sub(path, old, new):
+              s = open(path, encoding="utf-8", newline="").read()
+              if "\r\n" in s:
+                  old, new = old.replace("\n", "\r\n"), new.replace("\n", "\r\n")
+              assert s.count(old) == 1, (path, old)
+              open(path, "w", encoding="utf-8", newline="").write(s.replace(old, new))
+
+          # coloured glow
+          col = "crates/shapes/src/color.rs"
+          sub(col, "glow: Color::WHITE.alpha(0.065),", "glow: accent.alpha(0.24),")
+          sub(col, "glow: Color::BLACK.alpha(0.045),", "glow: accent.alpha(0.18),")
+
+          # Tint slider at its minimum = no glass at all
+          gl = "crates/compose/src/glass.rs"
+          sub(gl, "            masked: RefCell::new(None),\n", "            masked: RefCell::new(None),\n            ghosted: Cell::new(false),\n")
+          sub(gl, "    masked: RefCell<Option<", "    ghosted: Cell<bool>,\n    masked: RefCell<Option<")
+          sub(gl, "    pub fn style(&self, s: &GlassStyle, p: &Palette, time: Duration) -> Result<()> {\n", """    pub fn ghost(&self, on: bool) -> Result<()> {
+                  if self.ghosted.replace(on) && !on {
+                      for v in [&self.backdrop, &self.tint, &self.shadow] {
+                          v.SetIsVisible(true)?;
+                      }
+                      self.rim.SetIsVisible(true)?;
+                  }
+                  self.haunt()
+              }
+              fn haunt(&self) -> Result<()> {
+                  if self.ghosted.get() {
+                      for v in [&self.backdrop, &self.still, &self.tint, &self.shadow] {
+                          v.SetIsVisible(false)?;
+                      }
+                      self.rim.SetIsVisible(false)?;
+                      if let Some(f) = &*self.frost.borrow() {
+                          f.SetIsVisible(false)?;
+                      }
+                  }
+                  Ok(())
+              }
+              pub fn style(&self, s: &GlassStyle, p: &Palette, time: Duration) -> Result<()> {
+                  self.restyle(s, p, time)?;
+                  self.haunt()
+              }
+              fn restyle(&self, s: &GlassStyle, p: &Palette, time: Duration) -> Result<()> {
+          """)
+
+          # soft shadow in the shape of what is painted
+          sub("crates/compose/src/gfx.rs", "impl Layer {\n", """impl Layer {
+              pub fn shade(&self, k: f32, strength: f32) -> windows::core::Result<()> {
+                  let shadow = self.gfx.compositor.CreateDropShadow()?;
+                  shadow.SetMask(&self.brush)?;
+                  shadow.SetBlurRadius(9.0 * k)?;
+                  shadow.SetOffset(windows_numerics::Vector3 { X: 0.0, Y: 3.0 * k, Z: 0.0 })?;
+                  shadow.SetOpacity(strength)?;
+                  self.visual.SetShadow(&shadow)
+              }
+          """)
+          sf = "crates/shell/src/surface.rs"
+          sub(sf, "    fn paint(&mut self, cx: &Cx, glass: &Glass, w: &What, at: Rect, swap: bool) -> Result<()> {\n        let k = cx.scale;\n", """    fn paint(&mut self, cx: &Cx, glass: &Glass, w: &What, at: Rect, swap: bool) -> Result<()> {
+                  let k = cx.scale;
+                  if matches!(w, What::Island(_)) {
+                      let clear = cx.st.cfg.look.tint <= 0.31;
+                      glass.ghost(clear)?;
+                      self.chrome.shade(k, if clear { 0.8 } else { 0.0 })?;
+                  }
+          """)
+          sub(sf, "                        holder.Children()?.InsertAtTop(&l.visual)?;\n                        kids.InsertAtTop(&holder)?;\n", """                        holder.Children()?.InsertAtTop(&l.visual)?;
+                                  kids.InsertAtTop(&holder)?;
+                                  if cx.st.cfg.look.tint <= 0.31 {
+                                      l.shade(k, 0.8)?;
+                                  }
+          """)
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: cargo build --release --locked -p smooth-shell
+      - uses: actions/upload-artifact@v4
+        with:
+          name: felabar
+          path: target/release/smooth-desktop.exe
